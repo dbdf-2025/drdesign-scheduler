@@ -2,7 +2,7 @@ name: Daily Appointment Summary
 
 on:
   schedule:
-    - cron: '30 12 * * *'
+    - cron: '00 09 * * *'
   workflow_dispatch:
 
 jobs:
