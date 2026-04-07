@@ -1,0 +1,130 @@
+name: Daily Appointment Summary
+
+on:
+  schedule:
+    - cron: '30 12 * * *'
+  workflow_dispatch:
+
+jobs:
+  send-whatsapp:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Send Daily WhatsApp Summary
+        env:
+          TWILIO_SID: ${{ secrets.TWILIO_SID }}
+          TWILIO_TOKEN: ${{ secrets.TWILIO_TOKEN }}
+          FIREBASE_KEY: ${{ secrets.FIREBASE_KEY }}
+        run: |
+          node << 'NODEOF'
+          const https = require('https');
+
+          const SID   = process.env.TWILIO_SID;
+          const TOKEN = process.env.TWILIO_TOKEN;
+          const FBKEY = process.env.FIREBASE_KEY;
+          const TO    = 'whatsapp:+919940029721';
+          const FROM  = 'whatsapp:+14155238886';
+
+          // Get today date in IST
+          const now = new Date();
+          const ist = new Date(now.getTime() + (5.5 * 60 * 60 * 1000));
+          const today = ist.toISOString().split('T')[0];
+
+          // Fetch appointments from Firestore REST API
+          const firebaseUrl = 'firestore.googleapis.com';
+          const project = 'dr-design-studio';
+          const path = '/v1/projects/' + project + '/databases/(default)/documents/appointments';
+          const query = path + '?key=' + FBKEY;
+
+          function httpsGet(hostname, path) {
+            return new Promise((resolve, reject) => {
+              https.get({ hostname, path, headers: { 'Content-Type': 'application/json' } },
+                res => {
+                  let data = '';
+                  res.on('data', d => data += d);
+                  res.on('end', () => resolve(JSON.parse(data)));
+                }
+              ).on('error', reject);
+            });
+          }
+
+          function sendWA(msg) {
+            return new Promise((resolve, reject) => {
+              const body = new URLSearchParams({
+                From: FROM,
+                To: TO,
+                Body: msg
+              }).toString();
+              const auth = Buffer.from(SID + ':' + TOKEN).toString('base64');
+              const req = https.request({
+                hostname: 'api.twilio.com',
+                path: '/2010-04-01/Accounts/' + SID + '/Messages.json',
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/x-www-form-urlencoded',
+                  'Authorization': 'Basic ' + auth,
+                  'Content-Length': Buffer.byteLength(body)
+                }
+              }, res => {
+                let d = '';
+                res.on('data', chunk => d += chunk);
+                res.on('end', () => { console.log('Twilio response:', d); resolve(d); });
+              });
+              req.on('error', reject);
+              req.write(body);
+              req.end();
+            });
+          }
+
+          async function main() {
+            console.log('Checking appointments for:', today);
+            try {
+              const data = await httpsGet(firebaseUrl, query);
+              const docs = data.documents || [];
+
+              // Filter todays appointments
+              const todayApts = docs.filter(doc => {
+                const fields = doc.fields || {};
+                const date = fields.date?.stringValue || '';
+                return date === today;
+              });
+
+              let msg = '*Dr Design Studio*\n';
+              msg += '*Daily Appointments: ' + today + '*\n';
+              msg += '--------------------------------\n\n';
+
+              if (todayApts.length === 0) {
+                msg += 'No appointments scheduled today.';
+              } else {
+                const typeMap = {
+                  measurement: 'Measurement',
+                  fitting: 'Fitting',
+                  delivery: 'Delivery Pickup',
+                  consultation: 'Consultation'
+                };
+                todayApts.forEach((doc, i) => {
+                  const f = doc.fields || {};
+                  const name  = f.name?.stringValue  || 'Unknown';
+                  const time  = f.time?.stringValue  || '-';
+                  const type  = f.type?.stringValue  || '-';
+                  const phone = f.phone?.stringValue || '';
+                  const notes = f.notes?.stringValue || '';
+                  msg += (i + 1) + '. *' + name + '* at ' + time + '\n';
+                  msg += '   ' + (typeMap[type] || type) + '\n';
+                  if (phone) msg += '   Phone: ' + phone + '\n';
+                  if (notes) msg += '   Note: ' + notes + '\n';
+                  msg += '\n';
+                });
+                msg += 'Total: *' + todayApts.length + ' appointments*';
+              }
+
+              await sendWA(msg);
+              console.log('Message sent for', today);
+            } catch (err) {
+              console.error('Error:', err.message);
+              // Send error notification
+              await sendWA('*Dr Design Studio* - Daily summary error: ' + err.message);
+            }
+          }
+
+          main();
+          NODEOF
